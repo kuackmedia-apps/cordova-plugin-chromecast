@@ -516,7 +516,7 @@ int scansRunning = 0;
 
 - (void)onCastStateChanged:(NSNotification*)notification {
     GCKCastState castState = [notification.userInfo[kGCKNotificationKeyCastState] intValue];
-    [self sendReceiverAvailable:(castState == GCKCastStateNoDevicesAvailable)];
+    [self sendReceiverAvailable:(castState != GCKCastStateNoDevicesAvailable)];
 }
 
 - (void)sendReceiverAvailable:(BOOL)available {

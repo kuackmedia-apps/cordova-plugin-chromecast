@@ -5,22 +5,34 @@
 #import "MLPChromecastSession.h"
 #import "MLPCastUtilities.h"
 
+@interface MLPChromecastSession ()
+@property (nonatomic, strong) GCKCastSession *currentSession;
+@property (nonatomic, strong) CDVInvokedUrlCommand *joinSessionCommand;
+@property (nonatomic, strong) NSDictionary *lastMedia;
+@property (nonatomic, copy) void (^loadMediaCallback)(NSString *);
+@property (nonatomic, assign) BOOL isResumingSession;
+@property (nonatomic, assign) BOOL isQueueJumping;
+@property (nonatomic, assign) BOOL isDisconnecting;
+@property (nonatomic, strong) NSMutableArray<void (^)(void)> *endSessionCallbacks;
+@property (nonatomic, strong) NSMutableArray<MLPCastRequestDelegate *> *requestDelegates;
+@property (nonatomic, strong) NSDate *resumingStartTime;
+@end
+
 @implementation MLPChromecastSession
-GCKCastSession* currentSession;
-CDVInvokedUrlCommand* joinSessionCommand;
-NSDictionary* lastMedia = nil;
-void (^loadMediaCallback)(NSString*) = nil;
-BOOL isResumingSession = NO;
-BOOL isQueueJumping = NO;
-BOOL isDisconnecting = NO;
-NSMutableArray<void (^)(void)>* endSessionCallbacks;
-NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
 
 - (instancetype)initWithListener:(id<CastSessionListener>)listener cordovaDelegate:(id<CDVCommandDelegate>)cordovaDelegate
 {
     self = [super init];
-    requestDelegates = [NSMutableArray new];
-    endSessionCallbacks = [NSMutableArray new];
+    self.requestDelegates = [NSMutableArray new];
+    self.endSessionCallbacks = [NSMutableArray new];
+    self.isResumingSession = NO;
+    self.isQueueJumping = NO;
+    self.isDisconnecting = NO;
+    self.loadMediaCallback = nil;
+    self.lastMedia = nil;
+    self.joinSessionCommand = nil;
+    self.currentSession = nil;
+    self.resumingStartTime = nil;
     self.sessionListener = listener;
     self.commandDelegate = cordovaDelegate;
     self.castContext = [GCKCastContext sharedInstance];
@@ -34,11 +46,11 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
 }
 
 - (void)setSession:(GCKCastSession*)session {
-    currentSession = session;
+    self.currentSession = session;
 }
 
 - (void)tryRejoin {
-    if (currentSession == nil) {
+    if (self.currentSession == nil) {
         // if the currentSession is null we should handle any potential resuming in didResumeCastSession
         return;
     }
@@ -47,17 +59,16 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
     [self setSession:self.sessionManager.currentCastSession];
 
     // Reset resumingSession flag if it's been stuck for more than 30 seconds
-    static NSDate *resumingStartTime = nil;
-    if (isResumingSession) {
-        if (resumingStartTime == nil) {
-            resumingStartTime = [NSDate date];
-        } else if ([[NSDate date] timeIntervalSinceDate:resumingStartTime] > 30) {
+    if (self.isResumingSession) {
+        if (self.resumingStartTime == nil) {
+            self.resumingStartTime = [NSDate date];
+        } else if ([[NSDate date] timeIntervalSinceDate:self.resumingStartTime] > 30) {
             NSLog(@"Resetting stuck isResumingSession flag after 30 seconds timeout");
-            isResumingSession = NO;
-            resumingStartTime = nil;
+            self.isResumingSession = NO;
+            self.resumingStartTime = nil;
         }
     } else {
-        resumingStartTime = nil;
+        self.resumingStartTime = nil;
     }
 
     // Enhanced connection verification:
@@ -65,14 +76,14 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
     // 2. Verify connection state is actually connected
     // 3. Check we're not already in the resuming process
     // 4. Verify that device is still available in discovery manager
-    if (currentSession != nil &&
-        currentSession.connectionState == GCKConnectionStateConnected &&
-        isResumingSession == NO) {
+    if (self.currentSession != nil &&
+        self.currentSession.connectionState == GCKConnectionStateConnected &&
+        self.isResumingSession == NO) {
 
         // Additional verification that the device is still available
         BOOL deviceAvailable = NO;
         GCKDiscoveryManager* discoveryManager = GCKCastContext.sharedInstance.discoveryManager;
-        NSString *deviceId = currentSession.device.deviceID;
+        NSString *deviceId = self.currentSession.device.deviceID;
 
         // Try to find the device in the current discovery list
         for (int i = 0; i < [discoveryManager deviceCount]; i++) {
@@ -87,18 +98,18 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
             NSLog(@"Device still available, triggering session rejoin");
             // Verificar que sessionListener existe antes de llamarlo
             if (self.sessionListener) {
-                [self.sessionListener onSessionRejoin:[MLPCastUtilities createSessionObject:currentSession]];
+                [self.sessionListener onSessionRejoin:[MLPCastUtilities createSessionObject:self.currentSession]];
             }
         } else {
             NSLog(@"Device no longer available despite having a connected session");
             // Force a disconnect since the device is no longer available
-            [currentSession endWithAction:GCKSessionEndActionLeave];
+            [self.currentSession endWithAction:GCKSessionEndActionLeave];
         }
     }
 }
 
 - (void)joinDevice:(GCKDevice*)device cdvCommand:(CDVInvokedUrlCommand*)command {
-    joinSessionCommand = command;
+    self.joinSessionCommand = command;
     BOOL startedSuccessfully = [self.sessionManager startSessionWithDevice:device];
     if (!startedSuccessfully) {
         CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR messageAsString:@"Failed to join the selected route"];
@@ -109,7 +120,7 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
 -(MLPCastRequestDelegate*)createLoadMediaRequestDelegate:(CDVInvokedUrlCommand*)command {
     __weak MLPChromecastSession* weakSelf = self;
 
-    loadMediaCallback = ^(NSString* error) {
+    self.loadMediaCallback = ^(NSString* error) {
         MLPChromecastSession* strongSelf = weakSelf;
         if (!strongSelf) {
             NSLog(@"MLPChromecastSession was deallocated, skipping load media callback");
@@ -120,7 +131,7 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
             CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR messageAsString:error];
             [strongSelf.commandDelegate sendPluginResult:pluginResult callbackId:command.callbackId];
         } else {
-            CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_OK messageAsDictionary:[MLPCastUtilities createMediaObject:currentSession]];
+            CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_OK messageAsDictionary:[MLPCastUtilities createMediaObject:strongSelf.currentSession]];
             [strongSelf.commandDelegate sendPluginResult:pluginResult callbackId:command.callbackId];
         }
     };
@@ -129,26 +140,26 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
         // Success ya no necesita hacer nada aquí, el callback se maneja arriba
     } failure:^(GCKError * error) {
         MLPChromecastSession* strongSelf = weakSelf;
-        if (strongSelf && loadMediaCallback) {
-            loadMediaCallback(error.description);
-            loadMediaCallback = nil;
+        if (strongSelf && strongSelf.loadMediaCallback) {
+            strongSelf.loadMediaCallback(error.description);
+            strongSelf.loadMediaCallback = nil;
         }
     } abortion:^(GCKRequestAbortReason abortReason) {
         MLPChromecastSession* strongSelf = weakSelf;
-        if (strongSelf && loadMediaCallback) {
+        if (strongSelf && strongSelf.loadMediaCallback) {
             if (abortReason == GCKRequestAbortReasonReplaced) {
-                loadMediaCallback(@"aborted loadMedia/queueLoad request reason: GCKRequestAbortReasonReplaced");
+                strongSelf.loadMediaCallback(@"aborted loadMedia/queueLoad request reason: GCKRequestAbortReasonReplaced");
             } else if (abortReason == GCKRequestAbortReasonCancelled) {
-                loadMediaCallback(@"aborted loadMedia/queueLoad request reason: GCKRequestAbortReasonCancelled");
+                strongSelf.loadMediaCallback(@"aborted loadMedia/queueLoad request reason: GCKRequestAbortReasonCancelled");
             }
-            loadMediaCallback = nil;
+            strongSelf.loadMediaCallback = nil;
         }
     }];
 }
 
 -(MLPCastRequestDelegate*)createSessionUpdateRequestDelegate:(CDVInvokedUrlCommand*)command {
     return [self createRequestDelegate:command success:^{
-        [self.sessionListener onSessionUpdated:[MLPCastUtilities createSessionObject:currentSession]];
+        [self.sessionListener onSessionUpdated:[MLPCastUtilities createSessionObject:self.currentSession]];
         CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_OK];
         [self.commandDelegate sendPluginResult:pluginResult callbackId:command.callbackId];
     } failure:nil abortion:nil];
@@ -156,7 +167,7 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
 
 -(MLPCastRequestDelegate*)createMediaUpdateRequestDelegate:(CDVInvokedUrlCommand*)command {
     return [self createRequestDelegate:command success:^{
-        [self.sessionListener onMediaUpdated:[MLPCastUtilities createMediaObject:currentSession]];
+        [self.sessionListener onMediaUpdated:[MLPCastUtilities createMediaObject:self.currentSession]];
         CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_OK];
         [self.commandDelegate sendPluginResult:pluginResult callbackId:command.callbackId];
     } failure:nil abortion:nil];
@@ -193,7 +204,7 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
         abortion(abortReason);
     }];
 
-    [requestDelegates addObject:delegate];
+    [self.requestDelegates addObject:delegate];
     return delegate;
 }
 
@@ -205,17 +216,17 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
 }
 
 - (void)endSessionWithCallback:(void(^)(void))callback killSession:(BOOL)killSession {
-    [endSessionCallbacks addObject:callback];
+    [self.endSessionCallbacks addObject:callback];
     if (killSession) {
-        [currentSession endWithAction:GCKSessionEndActionStopCasting];
+        [self.currentSession endWithAction:GCKSessionEndActionStopCasting];
     } else {
-        isDisconnecting = YES;
-        [currentSession endWithAction:GCKSessionEndActionLeave];
+        self.isDisconnecting = YES;
+        [self.currentSession endWithAction:GCKSessionEndActionLeave];
     }
 }
 
 - (void)setMediaMutedAndVolumeWithCommand:(CDVInvokedUrlCommand*)command {
-    GCKMediaStatus* mediaStatus = currentSession.remoteMediaClient.mediaStatus;
+    GCKMediaStatus* mediaStatus = self.currentSession.remoteMediaClient.mediaStatus;
     // set muted to the current state
     BOOL muted = mediaStatus.isMuted;
     // If we have the muted argument
@@ -250,12 +261,12 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
 }
 
 - (void)setReceiverVolumeLevelWithCommand:(CDVInvokedUrlCommand*)command newLevel:(float)newLevel {
-    GCKRequest* request = [currentSession setDeviceVolume:newLevel];
+    GCKRequest* request = [self.currentSession setDeviceVolume:newLevel];
     request.delegate = [self createSessionUpdateRequestDelegate:command];
 }
 
 - (void)setReceiverMutedWithCommand:(CDVInvokedUrlCommand*)command muted:(BOOL)muted {
-    GCKRequest* request = [currentSession setDeviceMuted:muted];
+    GCKRequest* request = [self.currentSession setDeviceMuted:muted];
     request.delegate = [self createSessionUpdateRequestDelegate:command];
 }
 
@@ -277,7 +288,7 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
     }
 
     // Verificar si hay una sesión activa
-    if (currentSession == nil) {
+    if (self.currentSession == nil) {
         NSLog(@"Cannot create channel: No active Cast session");
         CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR
                                          messageAsString:@"No active Cast session"];
@@ -298,7 +309,7 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
     self.genericChannels[namespace] = newChannel;
 
     // Añadir el canal a la sesión
-    [currentSession addChannel:newChannel];
+    [self.currentSession addChannel:newChannel];
     NSLog(@"Added channel for namespace: %@", namespace);
 
     // Devolver resultado exitoso
@@ -308,7 +319,7 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
 
 - (void)sendMessageWithCommand:(CDVInvokedUrlCommand*)command namespace:(NSString*)namespace message:(NSString*)message{
     // Verificar si la sesión existe
-    if (currentSession == nil || currentSession.connectionState != GCKConnectionStateConnected) {
+    if (self.currentSession == nil || self.currentSession.connectionState != GCKConnectionStateConnected) {
         NSString* errorMsg = @"Cannot send message: No active Cast session or session not connected";
         NSLog(@"%@", errorMsg);
         CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR
@@ -333,7 +344,7 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
         self.genericChannels[namespace] = channel;
 
         // Añadir el canal a la sesión
-        [currentSession addChannel:channel];
+        [self.currentSession addChannel:channel];
         NSLog(@"Added channel for namespace: %@", namespace);
 
         // Pequeña pausa para permitir que el canal se conecte
@@ -350,7 +361,7 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
 // Método auxiliar para enviar el mensaje y manejar errores
 - (void)sendMessageToChannel:(GCKGenericChannel*)channel withNamespace:(NSString*)namespace message:(NSString*)message command:(CDVInvokedUrlCommand*)command {
     // Verificar que el canal está conectado y registrado
-    if (currentSession == nil || currentSession.connectionState != GCKConnectionStateConnected) {
+    if (self.currentSession == nil || self.currentSession.connectionState != GCKConnectionStateConnected) {
         NSString* errorMsg = @"Cannot send message: Session disconnected";
         NSLog(@"%@", errorMsg);
         CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR
@@ -387,14 +398,14 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
 }
 
 - (void)queueJumpToItemWithCommand:(CDVInvokedUrlCommand *)command itemId:(NSUInteger)itemId {
-    isQueueJumping = YES;
+    self.isQueueJumping = YES;
     GCKRequest* request = [self.remoteMediaClient queueJumpToItemWithID:itemId];
     request.delegate = [self createRequestDelegate:command success:nil failure:^(GCKError * error) {
-        isQueueJumping = NO;
+        self.isQueueJumping = NO;
         CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR messageAsString:error.description];
         [self.commandDelegate sendPluginResult:pluginResult callbackId:command.callbackId];
     } abortion:^(GCKRequestAbortReason abortReason) {
-        isQueueJumping = NO;
+        self.isQueueJumping = NO;
         CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR messageAsNSInteger:abortReason];
         [self.commandDelegate sendPluginResult:pluginResult callbackId:command.callbackId];
     }];
@@ -539,19 +550,19 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
     request.delegate = delegate;
 
     // Manually keep a reference to the delegate until the request completes
-    [requestDelegates addObject:delegate];
+    [self.requestDelegates addObject:delegate];
 
     NSLog(@"Queue insert request created with ID: %ld", (long)request.requestID);
 }
 
 - (void) checkFinishDelegates {
     NSMutableArray<MLPCastRequestDelegate*>* tempArray = [NSMutableArray new];
-    for (MLPCastRequestDelegate* delegate in requestDelegates) {
+    for (MLPCastRequestDelegate* delegate in self.requestDelegates) {
         if (!delegate.finished ) {
             [tempArray addObject:delegate];
         }
     }
-    requestDelegates = tempArray;
+    self.requestDelegates = tempArray;
 }
 
 #pragma -- GCKSessionManagerListener
@@ -559,36 +570,36 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
     [self setSession:session];
     self.remoteMediaClient = session.remoteMediaClient;
     [self.remoteMediaClient addListener:self];
-    if (joinSessionCommand != nil) {
+    if (self.joinSessionCommand != nil) {
         CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_OK messageAsDictionary: [MLPCastUtilities createSessionObject:session] ];
-        [self.commandDelegate sendPluginResult:pluginResult callbackId:joinSessionCommand.callbackId];
-        joinSessionCommand = nil;
+        [self.commandDelegate sendPluginResult:pluginResult callbackId:self.joinSessionCommand.callbackId];
+        self.joinSessionCommand = nil;
     }
 }
 
 - (void)sessionManager:(GCKSessionManager *)sessionManager didEndCastSession:(GCKCastSession *)session withError:(NSError *)error {
     // Clear the session
-    currentSession = nil;
+    self.currentSession = nil;
 
     // Did we fail on a join session command?
-    if (error != nil && joinSessionCommand != nil) {
+    if (error != nil && self.joinSessionCommand != nil) {
         CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR messageAsString:error.debugDescription];
-        [self.commandDelegate sendPluginResult:pluginResult callbackId:joinSessionCommand.callbackId];
-        joinSessionCommand = nil;
+        [self.commandDelegate sendPluginResult:pluginResult callbackId:self.joinSessionCommand.callbackId];
+        self.joinSessionCommand = nil;
         return;
     }
 
     // Call all callbacks that are waiting for session end
-    for (void (^endSessionCallback)(void) in endSessionCallbacks) {
+    for (void (^endSessionCallback)(void) in self.endSessionCallbacks) {
         endSessionCallback();
     }
     // And remove the callbacks
-    endSessionCallbacks = [NSMutableArray new];
+    self.endSessionCallbacks = [NSMutableArray new];
 
     // Are we just leaving the session? (leaving results in disconnected status)
-    if (isDisconnecting) {
+    if (self.isDisconnecting) {
         // Clear isDisconnecting
-        isDisconnecting = NO;
+        self.isDisconnecting = NO;
         [self.sessionListener onSessionUpdated:[MLPCastUtilities createSessionObject:session status:@"disconnected"]];
     } else {
         [self.sessionListener onSessionUpdated:[MLPCastUtilities createSessionObject:session]];
@@ -599,14 +610,14 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
     // Log for debugging purposes
     NSLog(@"didResumeCastSession called for session ID: %@", session.sessionID);
 
-    if (currentSession && currentSession.sessionID == session.sessionID) {
+    if (self.currentSession && [self.currentSession.sessionID isEqualToString:session.sessionID]) {
         NSLog(@"Session IDs match, this appears to be an internal iOS resume event, not handling");
         // ios randomly resumes current session, don't trigger SESSION_LISTENER in this case
         return;
     }
 
     // Set resuming flag with timestamp for timeout safety
-    isResumingSession = YES;
+    self.isResumingSession = YES;
 
     // Do all the setup/configuration required when we get a session
     [self sessionManager:sessionManager didStartCastSession:session];
@@ -684,7 +695,7 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
         }
 
         // We are done resuming, regardless of outcome
-        isResumingSession = NO;
+        self.isResumingSession = NO;
     }];
 }
 
@@ -692,7 +703,7 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
 
 - (void)remoteMediaClient:(GCKRemoteMediaClient *)client didUpdateMediaStatus:(GCKMediaStatus *)mediaStatus {
     // Verificar que tenemos una sesión válida
-    if (!currentSession) {
+    if (!self.currentSession) {
         NSLog(@"Current session is nil, skipping media status update");
         return;
     }
@@ -702,18 +713,18 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
     // If lastMedia and current media are part of the same mediaSession
     // AND if the currentItemID has changed
     // AND if there is no idle reason, that means that video just moved onto to the next video naturally (eg. next video in a queue).  We have to handle this case manually. Other ways resulting in currentItemID changing are handled without additional assistance
-    if (lastMedia != nil
-        && mediaStatus.mediaSessionID == [lastMedia gck_integerForKey:@"mediaSessionId" withDefaultValue:0]
-        && mediaStatus.currentItemID != [lastMedia gck_integerForKey:@"currentItemId" withDefaultValue:-1]
+    if (self.lastMedia != nil
+        && mediaStatus.mediaSessionID == [self.lastMedia gck_integerForKey:@"mediaSessionId" withDefaultValue:0]
+        && mediaStatus.currentItemID != [self.lastMedia gck_integerForKey:@"currentItemId" withDefaultValue:-1]
         && mediaStatus.idleReason == GCKMediaPlayerIdleReasonNone) {
 
         // send out a media update to indicate that the previous media has finished
-        NSMutableDictionary* lastMediaMutable = [lastMedia mutableCopy];
+        NSMutableDictionary* lastMediaMutable = [self.lastMedia mutableCopy];
         lastMediaMutable[@"playerState"] = @"IDLE";
-        if (isQueueJumping) {
+        if (self.isQueueJumping) {
             lastMediaMutable[@"idleReason"] = @"INTERRUPTED";
             // reset isQueueJumping
-            isQueueJumping = NO;
+            self.isQueueJumping = NO;
         } else {
             lastMediaMutable[@"idleReason"] = @"FINISHED";
         }
@@ -725,19 +736,19 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
     }
 
     // update the last media now
-    lastMedia = [MLPCastUtilities createMediaObject:currentSession];
+    self.lastMedia = [MLPCastUtilities createMediaObject:self.currentSession];
 
     // Enhanced media state synchronization
     // Only send updates if we aren't loading media or resuming session
-    if (!loadMediaCallback && !isResumingSession) {
+    if (!self.loadMediaCallback && !self.isResumingSession) {
         // Check if we have complete media information before sending update
-        if (lastMedia && [lastMedia count] > 0) {
+        if (self.lastMedia && [self.lastMedia count] > 0) {
             // Log what we're sending
-            NSLog(@"Sending media update with playerState: %@", lastMedia[@"playerState"]);
+            NSLog(@"Sending media update with playerState: %@", self.lastMedia[@"playerState"]);
 
             // Verificar que sessionListener existe antes de llamarlo
             if (self.sessionListener) {
-                [self.sessionListener onMediaUpdated:lastMedia];
+                [self.sessionListener onMediaUpdated:self.lastMedia];
             }
         } else {
             NSLog(@"Media information is incomplete, not sending media update");
@@ -747,43 +758,60 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
 
 - (void)remoteMediaClient:(GCKRemoteMediaClient *)client didReceiveQueueItemIDs:(NSArray<NSNumber *> *)queueItemIDs {
     // New media has been loaded, wipe any lastMedia reference
-    lastMedia = nil;
+    self.lastMedia = nil;
     // Save the queueItemIDs in cast utilities so it can be used when building queue items
     [MLPCastUtilities setQueueItemIDs:queueItemIDs];
 
     // If we do not have a loadMediaCallback that means this was an external media load
-    if (!loadMediaCallback) {
+    if (!self.loadMediaCallback) {
         // So set the callback to trigger the MEDIA_LOAD event
-        loadMediaCallback = ^(NSString* error) {
+        __weak MLPChromecastSession* weakSelf = self;
+        self.loadMediaCallback = ^(NSString* error) {
+            MLPChromecastSession* strongSelf = weakSelf;
             if (error) {
                 NSLog(@"%@%@", @"Chromecast Error: ", error);
-            } else {
-                [self.sessionListener onMediaLoaded:[MLPCastUtilities createMediaObject:currentSession]];
+            } else if (strongSelf) {
+                [strongSelf.sessionListener onMediaLoaded:[MLPCastUtilities createMediaObject:strongSelf.currentSession]];
             }
         };
     }
 
+    // Capture the current callback to avoid race conditions if didReceiveQueueItemIDs is called again
+    void (^capturedCallback)(NSString*) = self.loadMediaCallback;
     // When internally loading a queue the media itmes are not always available at this point, so request the items
     GCKRequest* request = [self.remoteMediaClient queueFetchItemsForIDs:queueItemIDs];
     request.delegate = [self createRequestDelegate:nil success:^{
-        loadMediaCallback(nil);
-        loadMediaCallback = nil;
-    } failure:^(GCKError * error) {
-        loadMediaCallback([GCKError enumDescriptionForCode:error.code]);
-        loadMediaCallback = nil;
-    } abortion:^(GCKRequestAbortReason abortReason) {
-        if (abortReason == GCKRequestAbortReasonReplaced) {
-            loadMediaCallback(@"aborted loadMedia/queueLoad fetch request reason: GCKRequestAbortReasonReplaced");
-        } else if (abortReason == GCKRequestAbortReasonCancelled) {
-            loadMediaCallback(@"aborted loadMedia/queueLoad fetch request reason: GCKRequestAbortReasonCancelled");
+        if (capturedCallback) {
+            capturedCallback(nil);
         }
-        loadMediaCallback = nil;
+        if (self.loadMediaCallback == capturedCallback) {
+            self.loadMediaCallback = nil;
+        }
+    } failure:^(GCKError * error) {
+        if (capturedCallback) {
+            NSString* errorMsg = error ? [GCKError enumDescriptionForCode:error.code] : @"Unknown error";
+            capturedCallback(errorMsg);
+        }
+        if (self.loadMediaCallback == capturedCallback) {
+            self.loadMediaCallback = nil;
+        }
+    } abortion:^(GCKRequestAbortReason abortReason) {
+        if (capturedCallback) {
+            if (abortReason == GCKRequestAbortReasonReplaced) {
+                capturedCallback(@"aborted loadMedia/queueLoad fetch request reason: GCKRequestAbortReasonReplaced");
+            } else if (abortReason == GCKRequestAbortReasonCancelled) {
+                capturedCallback(@"aborted loadMedia/queueLoad fetch request reason: GCKRequestAbortReasonCancelled");
+            }
+        }
+        if (self.loadMediaCallback == capturedCallback) {
+            self.loadMediaCallback = nil;
+        }
     }];
 }
 // 4. Método adicional para limpiar callbacks cuando se deallocate la instancia
 - (void)dealloc {
     // Limpiar cualquier callback pendiente para evitar crashes
-    loadMediaCallback = nil;
+    self.loadMediaCallback = nil;
 
     // Remover listeners
     if (self.sessionManager) {
@@ -797,8 +825,8 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
     // Limpiar canales genéricos
     if (self.genericChannels) {
         for (GCKGenericChannel *channel in [self.genericChannels allValues]) {
-            if (currentSession) {
-                [currentSession removeChannel:channel];
+            if (self.currentSession) {
+                [self.currentSession removeChannel:channel];
             }
         }
         [self.genericChannels removeAllObjects];
@@ -810,7 +838,7 @@ NSMutableArray<MLPCastRequestDelegate*>* requestDelegates;
 
 #pragma -- GCKGenericChannelDelegate
 - (void)castChannel:(GCKGenericChannel *)channel didReceiveTextMessage:(NSString *)message withNamespace:(NSString *)protocolNamespace {
-    NSDictionary* session = [MLPCastUtilities createSessionObject:currentSession];
+    NSDictionary* session = [MLPCastUtilities createSessionObject:self.currentSession];
     [self.sessionListener onMessageReceived:session namespace:protocolNamespace message:message];
 }
 @end
