@@ -47,6 +47,19 @@
 
 - (void)setSession:(GCKCastSession*)session {
     self.currentSession = session;
+
+    // Re-register existing custom message channels with the new session
+    if (self.genericChannels && session) {
+        NSArray *namespaces = [self.genericChannels allKeys];
+        for (NSString *namespace in namespaces) {
+            // Create a fresh channel for the new session
+            GCKGenericChannel *newChannel = [[GCKGenericChannel alloc] initWithNamespace:namespace];
+            newChannel.delegate = self;
+            self.genericChannels[namespace] = newChannel;
+            [session addChannel:newChannel];
+            NSLog(@"Re-registered channel for namespace: %@", namespace);
+        }
+    }
 }
 
 - (void)tryRejoin {
@@ -696,6 +709,10 @@
 
         // We are done resuming, regardless of outcome
         self.isResumingSession = NO;
+        // Flush any suppressed media state so JS gets the latest status immediately
+        if (self.lastMedia && self.sessionListener) {
+            [self.sessionListener onMediaUpdated:self.lastMedia];
+        }
     }];
 }
 

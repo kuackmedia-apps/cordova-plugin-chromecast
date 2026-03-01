@@ -9,12 +9,12 @@
 #define IPAD     UIUserInterfaceIdiomPad
 
 @interface MLPChromecast()
+@property (nonatomic, strong) NSString *appId;
+@property (nonatomic, strong) CDVInvokedUrlCommand *scanCommand;
+@property (nonatomic, assign) int scansRunning;
 @end
 
 @implementation MLPChromecast
-NSString* appId = nil;
-CDVInvokedUrlCommand* scanCommand = nil;
-int scansRunning = 0;
 
 - (void)pluginInitialize {
     [super pluginInitialize];
@@ -36,13 +36,13 @@ int scansRunning = 0;
 
 - (void)setAppId:(NSString*)applicationId {
     // If the applicationId is invalid or has not changed, don't do anything
-    if ([self isValidAppId:applicationId] && [applicationId isEqualToString:appId]) {
+    if ([self isValidAppId:applicationId] && [applicationId isEqualToString:_appId]) {
         return;
     }
-    appId = applicationId;
+    _appId = applicationId;
 
     GCKDiscoveryCriteria *criteria = [[GCKDiscoveryCriteria alloc]
-                                      initWithApplicationID:appId];
+                                      initWithApplicationID:_appId];
     GCKCastOptions *options = [[GCKCastOptions alloc] initWithDiscoveryCriteria:criteria];
     options.physicalVolumeButtonsWillControlDeviceVolume = YES;
     options.disableDiscoveryAutostart = NO;
@@ -169,20 +169,20 @@ int scansRunning = 0;
 }
 
 - (void)stopRouteScanForSetup {
-    if (scansRunning > 0) {
+    if (self.scansRunning > 0) {
         // Terminate all scans
-        scansRunning = 0;
-        [self sendError:@"cancel" message:@"Scan stopped because setup triggered." command:scanCommand];
-        scanCommand = nil;
+        self.scansRunning = 0;
+        [self sendError:@"cancel" message:@"Scan stopped because setup triggered." command:self.scanCommand];
+        self.scanCommand = nil;
         [self stopRouteScan];
     }
 }
 
 - (BOOL)stopRouteScan:(CDVInvokedUrlCommand*)command {
-    if (scanCommand != nil) {
+    if (self.scanCommand != nil) {
         [self stopRouteScan];
-        [self sendError:@"cancel" message:@"Scan stopped." command:scanCommand];
-        scanCommand = nil;
+        [self sendError:@"cancel" message:@"Scan stopped." command:self.scanCommand];
+        self.scanCommand = nil;
     }
     if (command != nil) {
         CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_OK messageAsArray:@[]];
@@ -192,37 +192,37 @@ int scansRunning = 0;
 }
 
 - (void)stopRouteScan {
-    if (--scansRunning <= 0) {
-        scansRunning = 0;
+    if (--self.scansRunning <= 0) {
+        self.scansRunning = 0;
         [[GCKCastContext sharedInstance].discoveryManager stopDiscovery];
     }
 }
 
 -(BOOL) startRouteScan:(CDVInvokedUrlCommand*)command {
-    if (scanCommand != nil) {
-        [self sendError:@"cancel" message:@"Started a new route scan before stopping previous one." command:scanCommand];
+    if (self.scanCommand != nil) {
+        [self sendError:@"cancel" message:@"Started a new route scan before stopping previous one." command:self.scanCommand];
     } else {
         // Only start the scan if the user has not already started one
         [self startRouteScan];
     }
-    scanCommand = command;
+    self.scanCommand = command;
     [self sendScanUpdate];
     return YES;
 }
 
 -(void) startRouteScan {
-    scansRunning++;
+    self.scansRunning++;
     [[GCKCastContext sharedInstance].discoveryManager startDiscovery];
 }
 
 - (void)sendScanUpdate {
-    if (scanCommand == nil) {
+    if (self.scanCommand == nil) {
         return;
     }
 
     CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_OK messageAsArray:[MLPCastUtilities createDeviceArray]];
     [pluginResult setKeepCallback:@(true)];
-    [self.commandDelegate sendPluginResult:pluginResult callbackId:scanCommand.callbackId];
+    [self.commandDelegate sendPluginResult:pluginResult callbackId:self.scanCommand.callbackId];
 }
 
 - (void)requestSession:(CDVInvokedUrlCommand*) command {
@@ -484,7 +484,7 @@ int scansRunning = 0;
 
 - (void)sessionManager:(GCKSessionManager *)sessionManager didStartSession:(GCKSession *)session {
     // Only save the app Id after a session for that appId has been successfully created/joined
-    [NSUserDefaults.standardUserDefaults setObject:appId forKey:@"appId"];
+    [NSUserDefaults.standardUserDefaults setObject:self.appId forKey:@"appId"];
     [[NSUserDefaults standardUserDefaults] synchronize];
 }
 
