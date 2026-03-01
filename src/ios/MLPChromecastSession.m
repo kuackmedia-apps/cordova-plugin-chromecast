@@ -624,8 +624,36 @@
     NSLog(@"didResumeCastSession called for session ID: %@", session.sessionID);
 
     if (self.currentSession && [self.currentSession.sessionID isEqualToString:session.sessionID]) {
-        NSLog(@"Session IDs match, this appears to be an internal iOS resume event, not handling");
-        // ios randomly resumes current session, don't trigger SESSION_LISTENER in this case
+        if (session.connectionState == GCKConnectionStateConnected) {
+            NSLog(@"Session IDs match but session is connected, waiting for media status before notifying JS");
+            // Re-register channels with the resumed session
+            [self setSession:session];
+            self.remoteMediaClient = session.remoteMediaClient;
+            [self.remoteMediaClient addListener:self];
+            // Wait for mediaStatus like the normal resume flow
+            __block int retryCount = 0;
+            [MLPCastUtilities retry:^BOOL{
+                if (session.remoteMediaClient.mediaStatus != nil) {
+                    NSLog(@"Same-session resume: media status found on retry %d", retryCount);
+                    return YES;
+                }
+                retryCount++;
+                NSLog(@"Same-session resume: waiting for media status, retry %d of 5", retryCount);
+                if (session.connectionState == GCKConnectionStateDisconnected) {
+                    NSLog(@"Same-session resume: session disconnected, aborting retries");
+                    return YES;
+                }
+                return NO;
+            } forTries:5 callback:^(BOOL passed){
+                NSLog(@"Same-session resume: notifying JS (hasMedia=%d)", session.remoteMediaClient.mediaStatus != nil);
+                [self.sessionListener onSessionRejoin:[MLPCastUtilities createSessionObject:session]];
+                if (self.lastMedia && self.sessionListener) {
+                    [self.sessionListener onMediaUpdated:self.lastMedia];
+                }
+            }];
+        } else {
+            NSLog(@"Session IDs match, internal iOS resume event with non-connected state, not handling");
+        }
         return;
     }
 
