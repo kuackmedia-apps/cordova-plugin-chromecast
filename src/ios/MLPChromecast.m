@@ -441,14 +441,23 @@
 }
 
 - (void)selectRoute:(CDVInvokedUrlCommand*)command {
+    NSString* routeID = command.arguments[0];
+
     GCKCastSession* currentSession = [GCKCastContext sharedInstance].sessionManager.currentCastSession;
     if (currentSession != nil &&
         (currentSession.connectionState == GCKConnectionStateConnected || currentSession.connectionState == GCKConnectionStateConnecting)) {
-        [self sendError:@"session_error" message:@"Leave or stop current session before attempting to join new session." command:command];
+        NSLog(@"selectRoute: zombie session detected (state=%ld), ending before joining new route", (long)currentSession.connectionState);
+        [self.currentSession endSessionWithCallback:^{
+            NSLog(@"selectRoute: zombie session ended, proceeding to join route %@", routeID);
+            [self joinRoute:routeID command:command];
+        } killSession:YES];
         return;
     }
 
-    NSString* routeID = command.arguments[0];
+    [self joinRoute:routeID command:command];
+}
+
+- (void)joinRoute:(NSString*)routeID command:(CDVInvokedUrlCommand*)command {
     // Ensure the scan is running
     [self startRouteScan];
 
