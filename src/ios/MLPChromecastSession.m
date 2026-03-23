@@ -228,6 +228,10 @@
     } killSession:killSession];
 }
 
+- (void)addEndSessionCallback:(void(^)(void))callback {
+    [self.endSessionCallbacks addObject:callback];
+}
+
 - (void)endSessionWithCallback:(void(^)(void))callback killSession:(BOOL)killSession {
     [self.endSessionCallbacks addObject:callback];
     if (killSession) {

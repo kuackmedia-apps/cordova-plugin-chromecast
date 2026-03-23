@@ -443,14 +443,16 @@
 - (void)selectRoute:(CDVInvokedUrlCommand*)command {
     NSString* routeID = command.arguments[0];
 
-    GCKCastSession* currentSession = [GCKCastContext sharedInstance].sessionManager.currentCastSession;
+    GCKSessionManager* sessionManager = [GCKCastContext sharedInstance].sessionManager;
+    GCKCastSession* currentSession = sessionManager.currentCastSession;
     if (currentSession != nil &&
         (currentSession.connectionState == GCKConnectionStateConnected || currentSession.connectionState == GCKConnectionStateConnecting)) {
         NSLog(@"selectRoute: zombie session detected (state=%ld), ending before joining new route", (long)currentSession.connectionState);
-        [self.currentSession endSessionWithCallback:^{
+        [self.currentSession addEndSessionCallback:^{
             NSLog(@"selectRoute: zombie session ended, proceeding to join route %@", routeID);
             [self joinRoute:routeID command:command];
-        } killSession:YES];
+        }];
+        [sessionManager endSessionAndStopCasting:YES];
         return;
     }
 

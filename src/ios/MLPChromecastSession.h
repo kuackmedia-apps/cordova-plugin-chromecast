@@ -23,6 +23,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)joinDevice:(GCKDevice*)device cdvCommand:(CDVInvokedUrlCommand*)command;
 - (void)endSession:(CDVInvokedUrlCommand*)command killSession:(BOOL)killSession;
 - (void)endSessionWithCallback:(void(^)(void))callback killSession:(BOOL)killSession;
+- (void)addEndSessionCallback:(void(^)(void))callback;
 - (void)setMediaMutedAndVolumeWithCommand:(CDVInvokedUrlCommand*)command;
 - (void)setReceiverVolumeLevelWithCommand:(CDVInvokedUrlCommand*)withCommand newLevel:(float)newLevel;
 - (void)setReceiverMutedWithCommand:(CDVInvokedUrlCommand*)command muted:(BOOL)muted;
