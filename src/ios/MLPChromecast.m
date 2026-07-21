@@ -44,7 +44,14 @@
     GCKDiscoveryCriteria *criteria = [[GCKDiscoveryCriteria alloc]
                                       initWithApplicationID:_appId];
     GCKCastOptions *options = [[GCKCastOptions alloc] initWithDiscoveryCriteria:criteria];
-    options.physicalVolumeButtonsWillControlDeviceVolume = YES;
+    // Control de volumen del cast por botones fisicos:
+    // - customVol ON (default): apagamos la captura automatica de GCK y hacemos el mapeo
+    //   boton->cast nosotros (KVO de outputVolume en MLPChromecastSession), para que iOS
+    //   ceda los botones a otra app (WhatsApp/YouTube) cuando toma el audio.
+    // - customVol OFF (preferencia IosCustomCastVolume=false): comportamiento viejo de GCK.
+    NSString *customVolPref = [self.commandDelegate.settings objectForKey:@"ioscustomcastvolume"];
+    BOOL customVol = !(customVolPref != nil && [customVolPref caseInsensitiveCompare:@"false"] == NSOrderedSame);
+    options.physicalVolumeButtonsWillControlDeviceVolume = customVol ? NO : YES;
     options.disableDiscoveryAutostart = NO;
     options.suspendSessionsWhenBackgrounded = NO;
     [GCKCastContext setSharedInstanceWithOptions:options];
@@ -354,6 +361,52 @@
 - (void)queueJumpToItem:(CDVInvokedUrlCommand *)command {
     NSUInteger itemId = [command.arguments[0] unsignedIntegerValue];
     [self.currentSession queueJumpToItemWithCommand:command itemId:itemId];
+}
+
+- (void)queueReorderItems:(CDVInvokedUrlCommand *)command {
+    // Check if we have a valid session
+    if (self.currentSession == nil || self.currentSession.remoteMediaClient == nil) {
+        CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR
+                                             messageAsString:@"No active session or media client"];
+        [self.commandDelegate sendPluginResult:pluginResult callbackId:command.callbackId];
+        return;
+    }
+
+    if (command.arguments.count == 0 || ![command.arguments[0] isKindOfClass:[NSDictionary class]]) {
+        CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR
+                                             messageAsString:@"Invalid arguments - expected object with itemIds and insertBeforeItemId"];
+        [self.commandDelegate sendPluginResult:pluginResult callbackId:command.callbackId];
+        return;
+    }
+
+    NSDictionary *request = command.arguments[0];
+
+    if (![request objectForKey:@"itemIds"] || ![request[@"itemIds"] isKindOfClass:[NSArray class]]) {
+        CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR
+                                             messageAsString:@"Missing required property: itemIds"];
+        [self.commandDelegate sendPluginResult:pluginResult callbackId:command.callbackId];
+        return;
+    }
+
+    NSArray *rawItemIds = request[@"itemIds"];
+    if (rawItemIds.count == 0) {
+        CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR
+                                             messageAsString:@"Empty itemIds array"];
+        [self.commandDelegate sendPluginResult:pluginResult callbackId:command.callbackId];
+        return;
+    }
+
+    // Normalizar a NSNumber (el SDK espera NSArray<NSNumber *>).
+    NSMutableArray<NSNumber *> *itemIds = [[NSMutableArray alloc] init];
+    for (id itemId in rawItemIds) {
+        [itemIds addObject:@([itemId integerValue])];
+    }
+    NSInteger insertBeforeItemId = [request[@"insertBeforeItemId"] integerValue];
+
+    NSLog(@"queueReorderItems: Reordering %lu items before itemId %ld",
+           (unsigned long)itemIds.count, (long)insertBeforeItemId);
+
+    [self.currentSession queueReorderItemsWithCommand:command itemIds:itemIds insertBeforeItemId:insertBeforeItemId];
 }
 
 - (void)setMediaVolume:(CDVInvokedUrlCommand*) command {

@@ -381,6 +381,25 @@ chrome.cast = {
         },
 
         /**
+         * A request to reorder existing media items in the queue.
+         *  @property {number[]} itemIds The IDs of the queue items to reorder.
+         *  @property {number} insertBeforeItemId The ID of the item that the reordered items should be inserted before. 0/absent = move to the end.
+         *  @property {Object} customData Custom data for the receiver application.
+         */
+        QueueReorderItemsRequest: function QueueReorderItemsRequest (itemIds, insertBeforeItemId, customData) {
+            this.type = 'QUEUE_REORDER';
+            this.itemIds = itemIds;
+            this.insertBeforeItemId = 0;
+            if (insertBeforeItemId) {
+                this.insertBeforeItemId = insertBeforeItemId;
+            }
+            this.customData = null;
+            if (customData) {
+                this.customData = customData;
+            }
+        },
+
+        /**
          * An audiobook chapter description.
          * @property {string}                             bookTitle     Audiobook title.
          * @property {number}                             chapterNumber Chapter number, used for display purposes.
@@ -809,6 +828,27 @@ chrome.cast.Session.prototype.queueInsertItems = function (queueInsertItemsReque
             successCallback(true);
             // Also trigger the update notification
             //self._emitMediaUpdated(obj.playerState !== 'IDLE');
+        } else {
+            handleError(err, errorCallback);
+        }
+    });
+
+}
+
+/**
+ * Reorders existing media items in the queue.
+ * @param  {chrome.cast.media.QueueReorderItemsRequest} queueReorderItemsRequest
+ */
+chrome.cast.Session.prototype.queueReorderItems = function (queueReorderItemsRequest, successCallback, errorCallback) {
+    if (this._preCheck(errorCallback)) { return; }
+    if (!queueReorderItemsRequest.itemIds || queueReorderItemsRequest.itemIds.length === 0) {
+        return errorCallback && errorCallback(new chrome.cast.Error(
+          chrome.cast.ErrorCode.SESSION_ERROR, 'INVALID_PARAMS',
+          { reason: 'INVALID_PARAMS', type: 'INVALID_REQUEST' }));
+    }
+    execute('queueReorderItems', queueReorderItemsRequest, function (err, obj) {
+        if (!err) {
+            successCallback(true);
         } else {
             handleError(err, errorCallback);
         }

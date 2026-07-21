@@ -415,6 +415,15 @@ public final class Chromecast extends CordovaPlugin {
         this.media.queueInsertItems(queueInsertItemsRequest, callbackContext);
         return true;
     }
+
+    /**
+     * Reorder existing items in the queue.
+     * @param JSONObject queueReorderItemsRequest with itemIds + insertBeforeItemId
+     */
+    public boolean queueReorderItems(JSONObject queueReorderItemsRequest, final CallbackContext callbackContext) {
+        this.media.queueReorderItems(queueReorderItemsRequest, callbackContext);
+        return true;
+    }
     /**
      * Plays the item with itemId in the queue.
      * @param itemId The ID of the item to jump to.

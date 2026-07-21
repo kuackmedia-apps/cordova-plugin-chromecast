@@ -518,6 +518,23 @@ final class ChromecastUtilities {
                 out.put("idleReason", idleReason);
             }
             out.put("items", items);
+            // Lista COMPLETA y ordenada de itemIds del receiver. En Android `items` es solo una
+            // ventana de 2-3 (MediaQueue lazy); el reconcile de reorder en JS necesita todos los
+            // itemIds para alinearlos con _syncQueue. getItemIds() es barato y síncrono.
+            try {
+                com.google.android.gms.cast.framework.media.MediaQueue mq = session.getRemoteMediaClient().getMediaQueue();
+                if (mq != null) {
+                    int[] allIds = mq.getItemIds();
+                    if (allIds != null) {
+                        JSONArray idsArr = new JSONArray();
+                        for (int id : allIds) {
+                            idsArr.put(id);
+                        }
+                        out.put("queueItemIds", idsArr);
+                    }
+                }
+            } catch (Exception e) {
+            }
             out.put("isAlive", mediaStatus.getPlayerState() != MediaStatus.PLAYER_STATE_IDLE);
             //out.put("liveSeekableRange",);
             out.put("loadingItemId", mediaStatus.getLoadingItemId());

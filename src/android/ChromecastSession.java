@@ -695,6 +695,51 @@ public class ChromecastSession {
             }
         });
     }
+
+    /**
+     * Reorder existing items in the queue.
+     * @param JSONObject queueReorderItemsRequest with itemIds (int[]) + insertBeforeItemId
+     */
+    public void queueReorderItems(JSONObject queueReorderItemsRequest, CallbackContext callback) {
+        if (client == null || session == null) {
+            callback.error("session_error");
+            return;
+        }
+        activity.runOnUiThread(new Runnable() {
+            public void run() {
+                try {
+                    JSONArray idsArr = queueReorderItemsRequest.getJSONArray("itemIds");
+                    int[] itemIds = new int[idsArr.length()];
+                    for (int i = 0; i < idsArr.length(); i++) {
+                        itemIds[i] = idsArr.getInt(i);
+                    }
+                    JSONObject customData = null;
+                    try {
+                        customData = queueReorderItemsRequest.getJSONObject("customData");
+                    } catch (JSONException e) {
+                    }
+                    // insertBeforeItemId 0/ausente => INVALID_ITEM_ID (mover al final).
+                    int insertBeforeItemId = queueReorderItemsRequest.optInt("insertBeforeItemId", MediaQueueItem.INVALID_ITEM_ID);
+                    if (insertBeforeItemId <= 0) {
+                        insertBeforeItemId = MediaQueueItem.INVALID_ITEM_ID;
+                    }
+                    client.queueReorderItems(itemIds, insertBeforeItemId, customData).setResultCallback(new
+                    ResultCallback<MediaChannelResult>() {
+                        @Override
+                        public void onResult(@NonNull MediaChannelResult result) {
+                            if (!result.getStatus().isSuccess()) {
+                                callback.error("queueReorderItems error");
+                            } else {
+                                callback.success();
+                            }
+                        }
+                    });
+                } catch (JSONException e) {
+                    callback.error(ChromecastUtilities.createError("invalid_parameter", e.getMessage()));
+                }
+            }
+        });
+    }
     /**
      * Plays the item with itemId in the queue.
      * @param itemId The ID of the item to jump to.

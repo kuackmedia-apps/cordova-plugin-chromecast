@@ -4,9 +4,14 @@
 
 #import "MLPChromecastSession.h"
 #import "MLPCastUtilities.h"
+#import <AVFoundation/AVFoundation.h>
+
+// Contexto KVO para observar AVAudioSession.outputVolume (control de volumen del cast).
+static void *kCastVolumeContext = &kCastVolumeContext;
 
 @interface MLPChromecastSession ()
 @property (nonatomic, strong) GCKCastSession *currentSession;
+@property (nonatomic, assign) BOOL castVolObserving;
 @property (nonatomic, strong) CDVInvokedUrlCommand *joinSessionCommand;
 @property (nonatomic, strong) NSDictionary *lastMedia;
 @property (nonatomic, copy) void (^loadMediaCallback)(NSString *);
@@ -572,6 +577,60 @@
     NSLog(@"Queue insert request created with ID: %ld", (long)request.requestID);
 }
 
+- (void)queueReorderItemsWithCommand:(CDVInvokedUrlCommand *)command itemIds:(NSArray<NSNumber *> *)itemIds insertBeforeItemId:(NSInteger)insertBeforeItemId {
+    if (self.remoteMediaClient == nil) {
+        CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR messageAsString:@"No active media session"];
+        [self.commandDelegate sendPluginResult:pluginResult callbackId:command.callbackId];
+        return;
+    }
+    if (itemIds == nil || itemIds.count == 0) {
+        CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR messageAsString:@"No itemIds to reorder"];
+        [self.commandDelegate sendPluginResult:pluginResult callbackId:command.callbackId];
+        return;
+    }
+
+    void(^successBlock)(void) = ^{
+        CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_OK];
+        [self.commandDelegate sendPluginResult:pluginResult callbackId:command.callbackId];
+    };
+    void(^failureBlock)(GCKError *) = ^(GCKError *error) {
+        NSLog(@"queueReorderItems failed: %@", error.description);
+        CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR
+                                             messageAsString:[NSString stringWithFormat:@"queueReorderItems error: %@", error.description]];
+        [self.commandDelegate sendPluginResult:pluginResult callbackId:command.callbackId];
+    };
+    void(^abortionBlock)(GCKRequestAbortReason) = ^(GCKRequestAbortReason abortReason) {
+        NSLog(@"queueReorderItems aborted: %ld", (long)abortReason);
+        CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR
+                                             messageAsString:[NSString stringWithFormat:@"queueReorderItems aborted: %ld", (long)abortReason]];
+        [self.commandDelegate sendPluginResult:pluginResult callbackId:command.callbackId];
+    };
+
+    MLPCastRequestDelegate *delegate = [self createRequestDelegate:command
+                                                          success:successBlock
+                                                          failure:failureBlock
+                                                         abortion:abortionBlock];
+
+    // insertBeforeItemId 0 => kGCKMediaQueueInvalidItemID (mover al final), igual que queueInsertItems.
+    NSUInteger beforeId = (insertBeforeItemId <= 0) ? kGCKMediaQueueInvalidItemID : (NSUInteger)insertBeforeItemId;
+    GCKRequest *request = nil;
+    @try {
+        request = [self.remoteMediaClient queueReorderItemsWithIDs:itemIds insertBeforeItemWithID:beforeId];
+    } @catch (NSException *exception) {
+        NSLog(@"Exception trying to call queueReorderItems: %@", exception);
+    }
+
+    if (request == nil) {
+        CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_ERROR messageAsString:@"Failed to create queue reorder request"];
+        [self.commandDelegate sendPluginResult:pluginResult callbackId:command.callbackId];
+        return;
+    }
+
+    request.delegate = delegate;
+    [self.requestDelegates addObject:delegate];
+    NSLog(@"Queue reorder request created with ID: %ld", (long)request.requestID);
+}
+
 - (void) checkFinishDelegates {
     NSMutableArray<MLPCastRequestDelegate*>* tempArray = [NSMutableArray new];
     for (MLPCastRequestDelegate* delegate in self.requestDelegates) {
@@ -583,10 +642,60 @@
 }
 
 #pragma -- GCKSessionManagerListener
+#pragma mark - Control de volumen del cast (botones fisicos -> setDeviceVolume)
+
+// Kill-switch opt-out por marca: solo la preferencia "IosCustomCastVolume=false" desactiva
+// el control custom (Cordova baja la clave a minusculas). Default (ausente) = activado.
+- (BOOL)customCastVolumeEnabled {
+    NSString *pref = [self.commandDelegate.settings objectForKey:@"ioscustomcastvolume"];
+    return !(pref != nil && [pref caseInsensitiveCompare:@"false"] == NSOrderedSame);
+}
+
+// Observa el volumen fisico del sistema mientras hay sesion de cast. iOS solo entrega este
+// KVO cuando la app es duena del audio (foreground o now-playing en lockscreen); cuando otra
+// app toma el audio (WhatsApp/YouTube) no lo entrega -> los botones controlan a esa app.
+- (void)startCastVolumeObserver {
+    if (self.castVolObserving || ![self customCastVolumeEnabled]) return;
+    @try {
+        [[AVAudioSession sharedInstance] addObserver:self
+                                          forKeyPath:@"outputVolume"
+                                             options:NSKeyValueObservingOptionNew
+                                             context:kCastVolumeContext];
+        self.castVolObserving = YES;
+    } @catch (NSException *e) {
+        NSLog(@"[CastVolume] start observer exception: %@", e);
+    }
+}
+
+- (void)stopCastVolumeObserver {
+    if (!self.castVolObserving) return;
+    @try {
+        [[AVAudioSession sharedInstance] removeObserver:self forKeyPath:@"outputVolume" context:kCastVolumeContext];
+    } @catch (NSException *e) {
+        NSLog(@"[CastVolume] stop observer exception: %@", e);
+    }
+    self.castVolObserving = NO;
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    if (context != kCastVolumeContext) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+    GCKCastSession *s = self.currentSession;
+    if (s == nil || s.connectionState != GCKConnectionStateConnected) return;
+    // Mapeo absoluto: volumen del cast = volumen de sistema (1:1). Cubre todo el rango 0..1.
+    float target = [change[NSKeyValueChangeNewKey] floatValue];
+    if (target < 0.0f) target = 0.0f;
+    if (target > 1.0f) target = 1.0f;
+    [s setDeviceVolume:target];
+}
+
 - (void)sessionManager:(GCKSessionManager *)sessionManager didStartCastSession:(GCKCastSession *)session {
     [self setSession:session];
     self.remoteMediaClient = session.remoteMediaClient;
     [self.remoteMediaClient addListener:self];
+    [self startCastVolumeObserver];
     if (self.joinSessionCommand != nil) {
         CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_OK messageAsDictionary: [MLPCastUtilities createSessionObject:session] ];
         [self.commandDelegate sendPluginResult:pluginResult callbackId:self.joinSessionCommand.callbackId];
@@ -595,6 +704,7 @@
 }
 
 - (void)sessionManager:(GCKSessionManager *)sessionManager didEndCastSession:(GCKCastSession *)session withError:(NSError *)error {
+    [self stopCastVolumeObserver];
     // Clear the session
     self.currentSession = nil;
 
@@ -859,6 +969,8 @@
 }
 // 4. Método adicional para limpiar callbacks cuando se deallocate la instancia
 - (void)dealloc {
+    [self stopCastVolumeObserver]; // evitar KVO colgado
+
     // Limpiar cualquier callback pendiente para evitar crashes
     self.loadMediaCallback = nil;
 
